@@ -2,11 +2,15 @@ name: Pump Callout Screener
 
 on:
   schedule:
-    # Runs every 5 minutes so /start can activate anytime;
-    # screener_once.py enforces the 20:00-23:55 WIB auto-schedule when not manually started.
-    # Keep repository PUBLIC (with Secrets) for unlimited free GitHub Actions minutes.
+    # Fallback schedule; primary reliable trigger can use cron-job.org via workflow_dispatch
     - cron: '*/5 * * * *'
   workflow_dispatch:
+    inputs:
+      manual_test:
+        description: 'Kirim notif status Manual Test ke Telegram'
+        required: false
+        default: 'false'
+        type: boolean
 
 jobs:
   scan:
@@ -35,4 +39,5 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
+          MANUAL_TEST: ${{ inputs.manual_test || 'false' }}
         run: python screener_once.py

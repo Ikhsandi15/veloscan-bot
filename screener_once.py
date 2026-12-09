@@ -11,6 +11,7 @@ from urllib3.util.retry import Retry
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "local")
+IS_MANUAL_TEST = os.getenv("MANUAL_TEST", "false").lower() == "true"
 MIN_MC = float(os.getenv("MIN_MC", 15000))
 MAX_MC = float(os.getenv("MAX_MC", 150000))
 MIN_VOL_5M = float(os.getenv("MIN_VOL_5M", 3000))
@@ -283,7 +284,7 @@ def scan_once() -> None:
     in_night = is_night_window(now_wib)
     paused_tonight = state.get("paused_night_date") == today_str
     should_run = (
-        EVENT_NAME == "workflow_dispatch"
+        IS_MANUAL_TEST
         or state.get("force_active", False)
         or (in_night and not paused_tonight)
     )
@@ -294,7 +295,7 @@ def scan_once() -> None:
         return
 
     # Notifications at session transitions
-    if EVENT_NAME == "workflow_dispatch":
+    if IS_MANUAL_TEST:
         send_telegram(
             f"🧪 <b>VeloScan Manual Run Started</b> ({time_str})\n"
             f"Sistem aktif & siap menerima data. Filter MC: <code>${MIN_MC:,.0f}–${MAX_MC:,.0f}</code>"
@@ -330,7 +331,7 @@ def scan_once() -> None:
     ]
     if not solana_mints:
         print("No new Solana token profiles found.")
-        if EVENT_NAME == "workflow_dispatch":
+        if IS_MANUAL_TEST:
             send_telegram("ℹ️ <b>Manual Scan Selesai:</b> Belum ada token baru yang lolos filter.")
         save_state(state)
         return
@@ -383,7 +384,7 @@ def scan_once() -> None:
 
     save_state(state)
     print(f"Scan complete. Checked: {len(solana_mints[:30])}, Matches sent: {matches}")
-    if EVENT_NAME == "workflow_dispatch" and matches == 0:
+    if IS_MANUAL_TEST and matches == 0:
         send_telegram(
             f"ℹ️ <b>Manual Scan Selesai:</b> {len(solana_mints[:30])} token dicek, belum ada yang lolos filter."
         )
