@@ -2,9 +2,10 @@ name: Pump Callout Screener
 
 on:
   schedule:
-    # Runs every 5 minutes from 20:00 to 23:55 WIB (13:00 - 16:55 UTC)
-    # ~1,440 runs/month -> fits within GitHub Private repo 2,000 free mins/month
-    - cron: '*/5 13-16 * * *'
+    # Runs every 5 minutes so /start can activate anytime;
+    # screener_once.py enforces the 20:00-23:55 WIB auto-schedule when not manually started.
+    # Keep repository PUBLIC (with Secrets) for unlimited free GitHub Actions minutes.
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 jobs:

@@ -40,11 +40,25 @@ def create_http_session() -> requests.Session:
 HTTP = create_http_session()
 
 
+def is_night_window(now_wib: datetime) -> bool:
+    """Auto-scheduler active window: 20:00 to 23:55 WIB."""
+    minutes_of_day = now_wib.hour * 60 + now_wib.minute
+    return (20 * 60) <= minutes_of_day <= (23 * 60 + 55)
+
+
+def is_after_night_end(now_wib: datetime) -> bool:
+    """True between 23:56 and 23:59 WIB (or right after session ends)."""
+    minutes_of_day = now_wib.hour * 60 + now_wib.minute
+    return minutes_of_day > (23 * 60 + 55)
+
+
 def load_state() -> dict:
     default_state = {
         "mints": [],
         "last_start_date": "",
-        "enabled": True,
+        "last_end_date": "",
+        "force_active": False,
+        "paused_night_date": "",
         "last_update_id": 0,
     }
     if not STATE_FILE.exists():
@@ -58,7 +72,9 @@ def load_state() -> dict:
             return {
                 "mints": data.get("mints", []),
                 "last_start_date": data.get("last_start_date", ""),
-                "enabled": data.get("enabled", True),
+                "last_end_date": data.get("last_end_date", ""),
+                "force_active": bool(data.get("force_active", False)),
+                "paused_night_date": data.get("paused_night_date", ""),
                 "last_update_id": int(data.get("last_update_id", 0)),
             }
     except Exception:
@@ -91,7 +107,7 @@ def send_telegram(text: str) -> None:
             time.sleep(2 * attempt)
 
 
-def process_telegram_commands(state: dict) -> None:
+def process_telegram_commands(state: dict, now_wib: datetime) -> None:
     """Check incoming Telegram commands (/start, /stop, /status) from the owner chat."""
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
     params = {"timeout": 0}
@@ -109,6 +125,8 @@ def process_telegram_commands(state: dict) -> None:
         print(f"[Telegram getUpdates Network Error] {exc}")
         return
 
+    today_str = now_wib.strftime("%Y-%m-%d")
+
     for upd in updates:
         upd_id = upd.get("update_id", 0)
         if upd_id > state.get("last_update_id", 0):
@@ -118,28 +136,45 @@ def process_telegram_commands(state: dict) -> None:
         chat_id = str(msg.get("chat", {}).get("id", ""))
         text = (msg.get("text") or "").strip().lower()
 
-        # Only accept commands from the configured owner CHAT_ID
         if chat_id != str(CHAT_ID) or not text.startswith("/"):
             continue
 
         cmd = text.split()[0].split("@")[0]
         if cmd in ("/start", "/on", "/resume", "/active"):
-            state["enabled"] = True
+            state["force_active"] = True
+            state["paused_night_date"] = ""
             send_telegram(
-                "✅ <b>VeloScan AKTIF</b>\n"
-                "Bot kembali berjalan sesuai jadwal normal (<b>20:00–23:55 WIB</b>)."
+                "🟢 <b>VeloScan Manual AKTIF</b>\n"
+                "Bot bebas jalan sekarang di luar jadwal, dan otomatis ikut sesi malam sampai <b>23:55 WIB</b>.\n"
+                "Kirim <code>/stop</code> kapan saja untuk menghentikan."
             )
         elif cmd in ("/stop", "/off", "/pause"):
-            state["enabled"] = False
-            send_telegram(
-                "⏸️ <b>VeloScan NONAKTIF (Paused)</b>\n"
-                "Screener dijeda. Kirim <code>/start</code> atau <code>/on</code> kapan saja untuk mengaktifkan lagi."
-            )
+            state["force_active"] = False
+            if is_night_window(now_wib):
+                state["paused_night_date"] = today_str
+                send_telegram(
+                    "⏹️ <b>VeloScan Dihentikan</b>\n"
+                    "Sesi malam hari ini berhenti. Auto-scheduler tetap aktif dan akan jalan lagi besok jam <b>20:00 WIB</b>."
+                )
+            else:
+                send_telegram(
+                    "⏹️ <b>VeloScan Manual Dihentikan</b>\n"
+                    "Bot kembali ke mode Auto-Scheduler (otomatis aktif lagi jam <b>20:00 WIB</b>)."
+                )
         elif cmd == "/status":
-            status_label = "🟢 AKTIF" if state.get("enabled", True) else "⏸️ NONAKTIF (Paused)"
+            in_night = is_night_window(now_wib)
+            if state.get("force_active"):
+                mode = "🟢 MANUAL ACTIVE (bypass jadwal, auto-stop 23:55 WIB)"
+            elif in_night and state.get("paused_night_date") != today_str:
+                mode = "🟢 AUTO-SCHEDULER ACTIVE (20:00–23:55 WIB)"
+            elif state.get("paused_night_date") == today_str:
+                mode = "⏹️ STOPPED FOR TONIGHT (Auto-scheduler jalan lagi besok 20:00 WIB)"
+            else:
+                mode = "😴 STANDBY (Menunggu Auto-Scheduler 20:00 WIB)"
+
             send_telegram(
-                f"📊 <b>Status VeloScan:</b> {status_label}\n"
-                f"Jadwal: <code>20:00–23:55 WIB</code> (tiap 5 menit)\n"
+                f"📊 <b>Status VeloScan</b> ({now_wib.strftime('%H:%M WIB')})\n"
+                f"Mode: {mode}\n"
                 f"Filter MC: <code>${MIN_MC:,.0f}–${MAX_MC:,.0f}</code>\n"
                 f"Perintah: <code>/start</code> | <code>/stop</code> | <code>/status</code>"
             )
@@ -199,35 +234,57 @@ def build_x_post_copy(symbol: str, mint: str, mc: float, vol5m: float, buys: int
     return random.choice(templates)
 
 
-def notify_startup_if_needed(state: dict) -> None:
+def scan_once() -> None:
     now_wib = datetime.now(WIB)
     today_str = now_wib.strftime("%Y-%m-%d")
     time_str = now_wib.strftime("%H:%M WIB")
 
+    state = load_state()
+    process_telegram_commands(state, now_wib)
+
+    # Auto-cutoff after 23:55 WIB: reset manual /start and return to scheduler for tomorrow
+    if is_after_night_end(now_wib):
+        if (state.get("force_active") or state.get("last_start_date") == today_str) and state.get("last_end_date") != today_str:
+            state["force_active"] = False
+            state["last_end_date"] = today_str
+            send_telegram(
+                f"🌙 <b>VeloScan Sesi Selesai</b> ({time_str})\n"
+                f"Bot istirahat setelah 23:55 WIB. Besok jam <b>20:00 WIB</b> auto-scheduler jalan lagi!"
+            )
+            save_state(state)
+            return
+
+    in_night = is_night_window(now_wib)
+    paused_tonight = state.get("paused_night_date") == today_str
+    should_run = (
+        EVENT_NAME == "workflow_dispatch"
+        or state.get("force_active", False)
+        or (in_night and not paused_tonight)
+    )
+
+    if not should_run:
+        print(f"[{time_str}] Standby (outside 20:00-23:55 WIB or stopped tonight). Skipping scan.")
+        save_state(state)
+        return
+
+    # Notifications at session transitions
     if EVENT_NAME == "workflow_dispatch":
         send_telegram(
             f"🧪 <b>VeloScan Manual Run Started</b> ({time_str})\n"
             f"Sistem aktif & siap menerima data. Filter MC: <code>${MIN_MC:,.0f}–${MAX_MC:,.0f}</code>"
         )
+    elif in_night and state.get("last_start_date") != today_str:
         state["last_start_date"] = today_str
-    elif state.get("last_start_date") != today_str:
-        send_telegram(
-            f"🚀 <b>VeloScan Scanning Begin</b> ({time_str})\n"
-            f"Sesi malam aktif! Sistem siap memantau token Solana/Pump.fun."
-        )
-        state["last_start_date"] = today_str
-
-
-def scan_once() -> None:
-    state = load_state()
-    process_telegram_commands(state)
-
-    if not state.get("enabled", True):
-        print("Screener is currently PAUSED via Telegram command (/stop). Skipping scan.")
-        save_state(state)
-        return
-
-    notify_startup_if_needed(state)
+        if state.get("force_active"):
+            send_telegram(
+                f"🟢 <b>VeloScan Still Active</b> ({time_str})\n"
+                f"Sudah masuk jam 20:00 WIB — bot masih aktif dari sesi /start dan lanjut memantau sampai 23:55 WIB."
+            )
+        else:
+            send_telegram(
+                f"🚀 <b>VeloScan Scanning Begin</b> ({time_str})\n"
+                f"Sesi malam aktif! Sistem siap memantau token Solana/Pump.fun sampai 23:55 WIB."
+            )
 
     seen_list: list[str] = state["mints"]
     seen_set = set(seen_list)
