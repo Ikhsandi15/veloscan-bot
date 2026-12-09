@@ -1,0 +1,36 @@
+name: Pump Callout Screener
+
+on:
+  schedule:
+    # Runs every 5 minutes from 20:00 to 23:55 WIB (13:00 - 16:55 UTC)
+    # ~1,440 runs/month -> fits within GitHub Private repo 2,000 free mins/month
+    - cron: '*/5 13-16 * * *'
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Restore seen mints cache
+        uses: actions/cache@v4
+        with:
+          path: seen.json
+          key: seen-mints-${{ github.run_id }}
+          restore-keys: |
+            seen-mints-
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run screener once
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python screener_once.py
