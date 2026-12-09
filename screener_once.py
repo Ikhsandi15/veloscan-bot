@@ -110,6 +110,32 @@ def build_callout_copy(symbol: str, mc: float, vol5m: float, buys: int, sells: i
     return random.choice(templates)
 
 
+def build_x_post_copy(symbol: str, mint: str, mc: float, vol5m: float, buys: int, sells: int) -> str:
+    mc_str = format_compact_usd(mc)
+    vol_str = format_compact_usd(vol5m)
+    templates = [
+        (
+            f"Spotted clean flow on #{symbol} (Solana) around {mc_str} MC.\n\n"
+            f"5m buys outpacing sells ({buys} vs {sells}) with {vol_str} vol — chart looks steady here. NFA\n\n"
+            f"CA: {mint}\n"
+            f"https://pump.fun/coin/{mint}"
+        ),
+        (
+            f"Early momentum picking up on #{symbol} (Solana) at {mc_str} MC.\n\n"
+            f"Solid 5m buy pressure ({vol_str} vol, {buys} buys) and healthy tx flow. Watching how this plays out. DYOR\n\n"
+            f"CA: {mint}\n"
+            f"https://pump.fun/coin/{mint}"
+        ),
+        (
+            f"Nice orderflow building on #{symbol} (Solana) around {mc_str} MC.\n\n"
+            f"{buys} buys in the last 5m with {vol_str} vol — worth keeping on radar if momentum holds. NFA\n\n"
+            f"CA: {mint}\n"
+            f"https://pump.fun/coin/{mint}"
+        ),
+    ]
+    return random.choice(templates)
+
+
 def notify_startup_if_needed(state: dict) -> None:
     now_wib = datetime.now(WIB)
     today_str = now_wib.strftime("%Y-%m-%d")
@@ -185,6 +211,7 @@ def scan_once() -> None:
             symbol = pair.get("baseToken", {}).get("symbol", "UNKNOWN")
             name = pair.get("baseToken", {}).get("name", "")
             callout_copy = build_callout_copy(symbol, mc, vol5m, buys, sells)
+            x_post_copy = build_x_post_copy(symbol, mint, mc, vol5m, buys, sells)
 
             msg = (
                 f"🟢 <b>SIGNAL: ${symbol}</b> ({name})\n"
@@ -193,8 +220,10 @@ def scan_once() -> None:
                 f"CA: <code>{mint}</code>\n"
                 f"🔗 <a href='https://pump.fun/coin/{mint}'>Buka di Pump.fun</a> | "
                 f"<a href='https://dexscreener.com/solana/{mint}'>Chart</a>\n\n"
-                f"📋 <b>Copas Callout (klik untuk copy):</b>\n"
-                f"<pre>{callout_copy}</pre>"
+                f"📋 <b>Copas Pump.fun:</b>\n"
+                f"<pre>{callout_copy}</pre>\n\n"
+                f"🐦 <b>Copas X (Twitter):</b>\n"
+                f"<pre>{x_post_copy}</pre>"
             )
             print(f"[MATCH] ${symbol} | MC=${mc:,.0f} | {buys}B/{sells}S")
             send_telegram(msg)
