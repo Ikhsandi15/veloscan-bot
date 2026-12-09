@@ -1,5 +1,6 @@
 import json
 import os
+import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import requests
@@ -22,7 +23,6 @@ def load_state() -> dict:
         return {"mints": [], "last_start_date": ""}
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        # Backward compatibility if seen.json was previously a plain list
         if isinstance(data, list):
             return {"mints": data, "last_start_date": ""}
         if isinstance(data, dict):
@@ -54,6 +54,34 @@ def send_telegram(text: str) -> None:
     )
     if resp.status_code != 200:
         print(f"[Telegram Error] {resp.status_code}: {resp.text}")
+
+
+def format_compact_usd(value: float) -> str:
+    if value >= 1_000_000:
+        return f"${value / 1_000_000:.2f}M"
+    if value >= 1_000:
+        return f"${value / 1_000:.1f}K"
+    return f"${value:,.0f}"
+
+
+def build_callout_copy(symbol: str, mc: float, vol5m: float, buys: int, sells: int) -> str:
+    mc_str = format_compact_usd(mc)
+    vol_str = format_compact_usd(vol5m)
+    templates = [
+        (
+            f"Spotted clean flow on ${symbol} around {mc_str} MC. "
+            f"5m buys outpacing sells ({buys} vs {sells}) with {vol_str} vol—chart looks steady here, worth keeping on radar. NFA"
+        ),
+        (
+            f"Early momentum picking up on ${symbol} at {mc_str} MC. "
+            f"Solid 5m buy pressure ({vol_str} vol, {buys} buys) and healthy tx flow. Watching how this plays out from here. DYOR"
+        ),
+        (
+            f"Nice orderflow building on ${symbol} (~{mc_str} MC). "
+            f"{buys} buys in the last 5m with {vol_str} vol—looks like decent early positioning if momentum holds. NFA"
+        ),
+    ]
+    return random.choice(templates)
 
 
 def notify_startup_if_needed(state: dict) -> None:
@@ -130,13 +158,17 @@ def scan_once() -> None:
 
             symbol = pair.get("baseToken", {}).get("symbol", "UNKNOWN")
             name = pair.get("baseToken", {}).get("name", "")
+            callout_copy = build_callout_copy(symbol, mc, vol5m, buys, sells)
+
             msg = (
                 f"🟢 <b>SIGNAL: ${symbol}</b> ({name})\n"
                 f"MC: <code>${mc:,.0f}</code> | Vol 5m: <code>${vol5m:,.0f}</code>\n"
                 f"5m Txns: <b>{buys} Buys</b> / {sells} Sells\n"
                 f"CA: <code>{mint}</code>\n"
                 f"🔗 <a href='https://pump.fun/coin/{mint}'>Buka di Pump.fun</a> | "
-                f"<a href='https://dexscreener.com/solana/{mint}'>Chart</a>"
+                f"<a href='https://dexscreener.com/solana/{mint}'>Chart</a>\n\n"
+                f"📋 <b>Copas Callout (klik untuk copy):</b>\n"
+                f"<pre>{callout_copy}</pre>"
             )
             print(f"[MATCH] ${symbol} | MC=${mc:,.0f} | {buys}B/{sells}S")
             send_telegram(msg)
