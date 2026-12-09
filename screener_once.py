@@ -41,20 +41,29 @@ HTTP = create_http_session()
 
 
 def load_state() -> dict:
+    default_state = {
+        "mints": [],
+        "last_start_date": "",
+        "enabled": True,
+        "last_update_id": 0,
+    }
     if not STATE_FILE.exists():
-        return {"mints": [], "last_start_date": ""}
+        return default_state
     try:
         data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         if isinstance(data, list):
-            return {"mints": data, "last_start_date": ""}
+            default_state["mints"] = data
+            return default_state
         if isinstance(data, dict):
             return {
                 "mints": data.get("mints", []),
                 "last_start_date": data.get("last_start_date", ""),
+                "enabled": data.get("enabled", True),
+                "last_update_id": int(data.get("last_update_id", 0)),
             }
     except Exception:
         pass
-    return {"mints": [], "last_start_date": ""}
+    return default_state
 
 
 def save_state(state: dict) -> None:
@@ -80,6 +89,60 @@ def send_telegram(text: str) -> None:
             print(f"[Telegram Network Error] Attempt {attempt}: {exc}")
         if attempt < 3:
             time.sleep(2 * attempt)
+
+
+def process_telegram_commands(state: dict) -> None:
+    """Check incoming Telegram commands (/start, /stop, /status) from the owner chat."""
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
+    params = {"timeout": 0}
+    last_id = state.get("last_update_id", 0)
+    if last_id > 0:
+        params["offset"] = last_id + 1
+
+    try:
+        resp = HTTP.get(url, params=params, timeout=15)
+        if resp.status_code != 200:
+            print(f"[Telegram getUpdates Error] HTTP {resp.status_code}")
+            return
+        updates = resp.json().get("result", [])
+    except requests.RequestException as exc:
+        print(f"[Telegram getUpdates Network Error] {exc}")
+        return
+
+    for upd in updates:
+        upd_id = upd.get("update_id", 0)
+        if upd_id > state.get("last_update_id", 0):
+            state["last_update_id"] = upd_id
+
+        msg = upd.get("message") or upd.get("channel_post") or {}
+        chat_id = str(msg.get("chat", {}).get("id", ""))
+        text = (msg.get("text") or "").strip().lower()
+
+        # Only accept commands from the configured owner CHAT_ID
+        if chat_id != str(CHAT_ID) or not text.startswith("/"):
+            continue
+
+        cmd = text.split()[0].split("@")[0]
+        if cmd in ("/start", "/on", "/resume", "/active"):
+            state["enabled"] = True
+            send_telegram(
+                "✅ <b>VeloScan AKTIF</b>\n"
+                "Bot kembali berjalan sesuai jadwal normal (<b>20:00–23:55 WIB</b>)."
+            )
+        elif cmd in ("/stop", "/off", "/pause"):
+            state["enabled"] = False
+            send_telegram(
+                "⏸️ <b>VeloScan NONAKTIF (Paused)</b>\n"
+                "Screener dijeda. Kirim <code>/start</code> atau <code>/on</code> kapan saja untuk mengaktifkan lagi."
+            )
+        elif cmd == "/status":
+            status_label = "🟢 AKTIF" if state.get("enabled", True) else "⏸️ NONAKTIF (Paused)"
+            send_telegram(
+                f"📊 <b>Status VeloScan:</b> {status_label}\n"
+                f"Jadwal: <code>20:00–23:55 WIB</code> (tiap 5 menit)\n"
+                f"Filter MC: <code>${MIN_MC:,.0f}–${MAX_MC:,.0f}</code>\n"
+                f"Perintah: <code>/start</code> | <code>/stop</code> | <code>/status</code>"
+            )
 
 
 def format_compact_usd(value: float) -> str:
@@ -157,6 +220,13 @@ def notify_startup_if_needed(state: dict) -> None:
 
 def scan_once() -> None:
     state = load_state()
+    process_telegram_commands(state)
+
+    if not state.get("enabled", True):
+        print("Screener is currently PAUSED via Telegram command (/stop). Skipping scan.")
+        save_state(state)
+        return
+
     notify_startup_if_needed(state)
 
     seen_list: list[str] = state["mints"]
