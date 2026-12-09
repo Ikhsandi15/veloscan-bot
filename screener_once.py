@@ -1,32 +1,43 @@
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import requests
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+EVENT_NAME = os.getenv("GITHUB_EVENT_NAME", "local")
 MIN_MC = float(os.getenv("MIN_MC", 15000))
 MAX_MC = float(os.getenv("MAX_MC", 150000))
 MIN_VOL_5M = float(os.getenv("MIN_VOL_5M", 3000))
 MIN_BUYS_5M = int(os.getenv("MIN_BUYS_5M", 15))
 
-SEEN_FILE = Path("seen.json")
+STATE_FILE = Path("seen.json")
 MAX_SEEN_HISTORY = 500
+WIB = timezone(timedelta(hours=7))
 
 
-def load_seen() -> list[str]:
-    if not SEEN_FILE.exists():
-        return []
+def load_state() -> dict:
+    if not STATE_FILE.exists():
+        return {"mints": [], "last_start_date": ""}
     try:
-        data = json.loads(SEEN_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        # Backward compatibility if seen.json was previously a plain list
+        if isinstance(data, list):
+            return {"mints": data, "last_start_date": ""}
+        if isinstance(data, dict):
+            return {
+                "mints": data.get("mints", []),
+                "last_start_date": data.get("last_start_date", ""),
+            }
     except Exception:
-        return []
+        pass
+    return {"mints": [], "last_start_date": ""}
 
 
-def save_seen(seen_list: list[str]) -> None:
-    trimmed = seen_list[-MAX_SEEN_HISTORY:]
-    SEEN_FILE.write_text(json.dumps(trimmed, indent=2), encoding="utf-8")
+def save_state(state: dict) -> None:
+    state["mints"] = state["mints"][-MAX_SEEN_HISTORY:]
+    STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
 def send_telegram(text: str) -> None:
@@ -45,13 +56,38 @@ def send_telegram(text: str) -> None:
         print(f"[Telegram Error] {resp.status_code}: {resp.text}")
 
 
+def notify_startup_if_needed(state: dict) -> None:
+    now_wib = datetime.now(WIB)
+    today_str = now_wib.strftime("%Y-%m-%d")
+    time_str = now_wib.strftime("%H:%M WIB")
+
+    if EVENT_NAME == "workflow_dispatch":
+        send_telegram(
+            f"🧪 <b>VeloScan Manual Run Started</b> ({time_str})\n"
+            f"Sistem aktif & siap menerima data. Filter MC: <code>${MIN_MC:,.0f}–${MAX_MC:,.0f}</code>"
+        )
+        state["last_start_date"] = today_str
+    elif state.get("last_start_date") != today_str:
+        send_telegram(
+            f"🚀 <b>VeloScan Scanning Begin</b> ({time_str})\n"
+            f"Sesi malam aktif! Sistem siap memantau token Solana/Pump.fun."
+        )
+        state["last_start_date"] = today_str
+
+
 def scan_once() -> None:
-    seen_list = load_seen()
+    state = load_state()
+    notify_startup_if_needed(state)
+
+    seen_list: list[str] = state["mints"]
     seen_set = set(seen_list)
 
     resp = requests.get("https://api.dexscreener.com/token-profiles/latest/v1", timeout=10)
     if resp.status_code != 200:
-        print(f"[DexScreener Profiles Error] {resp.status_code}")
+        err_msg = f"[DexScreener Profiles Error] HTTP {resp.status_code}"
+        print(err_msg)
+        send_telegram(f"⚠️ <b>VeloScan System Warning:</b>\n<code>{err_msg}</code>")
+        save_state(state)
         return
 
     solana_mints = [
@@ -61,12 +97,18 @@ def scan_once() -> None:
     ]
     if not solana_mints:
         print("No new Solana token profiles found.")
+        if EVENT_NAME == "workflow_dispatch":
+            send_telegram("ℹ️ <b>Manual Scan Selesai:</b> Belum ada token baru yang lolos filter.")
+        save_state(state)
         return
 
     batch = ",".join(solana_mints[:30])
     pair_resp = requests.get(f"https://api.dexscreener.com/tokens/v1/solana/{batch}", timeout=10)
     if pair_resp.status_code != 200:
-        print(f"[DexScreener Tokens Error] {pair_resp.status_code}")
+        err_msg = f"[DexScreener Tokens Error] HTTP {pair_resp.status_code}"
+        print(err_msg)
+        send_telegram(f"⚠️ <b>VeloScan System Warning:</b>\n<code>{err_msg}</code>")
+        save_state(state)
         return
 
     matches = 0
@@ -99,11 +141,24 @@ def scan_once() -> None:
             print(f"[MATCH] ${symbol} | MC=${mc:,.0f} | {buys}B/{sells}S")
             send_telegram(msg)
 
-    save_seen(seen_list)
-    print(f"Scan complete. Matches sent: {matches}")
+    save_state(state)
+    print(f"Scan complete. Checked: {len(solana_mints[:30])}, Matches sent: {matches}")
+    if EVENT_NAME == "workflow_dispatch" and matches == 0:
+        send_telegram(
+            f"ℹ️ <b>Manual Scan Selesai:</b> {len(solana_mints[:30])} token dicek, belum ada yang lolos filter."
+        )
 
 
 if __name__ == "__main__":
     if not BOT_TOKEN or not CHAT_ID:
         raise SystemExit("Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID environment variable.")
-    scan_once()
+    try:
+        scan_once()
+    except Exception as exc:
+        err = f"🔴 <b>VeloScan System Error:</b>\n<code>{type(exc).__name__}: {exc}</code>"
+        print(err)
+        try:
+            send_telegram(err)
+        except Exception as tg_exc:
+            print(f"Failed to send error alert to Telegram: {tg_exc}")
+        raise
