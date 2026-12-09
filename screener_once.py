@@ -60,6 +60,7 @@ def load_state() -> dict:
         "force_active": False,
         "paused_night_date": "",
         "last_update_id": 0,
+        "commands_registered": False,
     }
     if not STATE_FILE.exists():
         return default_state
@@ -76,6 +77,7 @@ def load_state() -> dict:
                 "force_active": bool(data.get("force_active", False)),
                 "paused_night_date": data.get("paused_night_date", ""),
                 "last_update_id": int(data.get("last_update_id", 0)),
+                "commands_registered": bool(data.get("commands_registered", False)),
             }
     except Exception:
         pass
@@ -105,6 +107,29 @@ def send_telegram(text: str) -> None:
             print(f"[Telegram Network Error] Attempt {attempt}: {exc}")
         if attempt < 3:
             time.sleep(2 * attempt)
+
+
+def register_bot_commands(state: dict) -> None:
+    """Register slash command menu in Telegram so /start, /stop, /status appear in autocomplete."""
+    if state.get("commands_registered"):
+        return
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/setMyCommands"
+    payload = {
+        "commands": [
+            {"command": "start", "description": "Aktifkan bot sekarang (bebas jam)"},
+            {"command": "stop", "description": "Stop sesi saat ini (scheduler tetap jalan)"},
+            {"command": "status", "description": "Cek mode bot, jadwal & filter MC"},
+        ]
+    }
+    try:
+        resp = HTTP.post(url, json=payload, timeout=15)
+        if resp.status_code == 200:
+            state["commands_registered"] = True
+            print("Telegram slash commands registered via setMyCommands.")
+        else:
+            print(f"[Telegram setMyCommands Error] HTTP {resp.status_code}: {resp.text}")
+    except requests.RequestException as exc:
+        print(f"[Telegram setMyCommands Network Error] {exc}")
 
 
 def process_telegram_commands(state: dict, now_wib: datetime) -> None:
@@ -240,6 +265,7 @@ def scan_once() -> None:
     time_str = now_wib.strftime("%H:%M WIB")
 
     state = load_state()
+    register_bot_commands(state)
     process_telegram_commands(state, now_wib)
 
     # Auto-cutoff after 23:55 WIB: reset manual /start and return to scheduler for tomorrow
