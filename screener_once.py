@@ -1,9 +1,12 @@
 import json
 import os
 import random
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
@@ -16,6 +19,25 @@ MIN_BUYS_5M = int(os.getenv("MIN_BUYS_5M", 15))
 STATE_FILE = Path("seen.json")
 MAX_SEEN_HISTORY = 500
 WIB = timezone(timedelta(hours=7))
+
+
+def create_http_session() -> requests.Session:
+    session = requests.Session()
+    retry = Retry(
+        total=3,
+        connect=3,
+        read=3,
+        backoff_factor=1.5,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET", "POST"],
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
+HTTP = create_http_session()
 
 
 def load_state() -> dict:
@@ -42,18 +64,22 @@ def save_state(state: dict) -> None:
 
 def send_telegram(text: str) -> None:
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    resp = requests.post(
-        url,
-        json={
-            "chat_id": CHAT_ID,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-        },
-        timeout=10,
-    )
-    if resp.status_code != 200:
-        print(f"[Telegram Error] {resp.status_code}: {resp.text}")
+    payload = {
+        "chat_id": CHAT_ID,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    for attempt in range(1, 4):
+        try:
+            resp = HTTP.post(url, json=payload, timeout=15)
+            if resp.status_code == 200:
+                return
+            print(f"[Telegram Error] Attempt {attempt} HTTP {resp.status_code}: {resp.text}")
+        except requests.RequestException as exc:
+            print(f"[Telegram Network Error] Attempt {attempt}: {exc}")
+        if attempt < 3:
+            time.sleep(2 * attempt)
 
 
 def format_compact_usd(value: float) -> str:
@@ -110,7 +136,7 @@ def scan_once() -> None:
     seen_list: list[str] = state["mints"]
     seen_set = set(seen_list)
 
-    resp = requests.get("https://api.dexscreener.com/token-profiles/latest/v1", timeout=10)
+    resp = HTTP.get("https://api.dexscreener.com/token-profiles/latest/v1", timeout=15)
     if resp.status_code != 200:
         err_msg = f"[DexScreener Profiles Error] HTTP {resp.status_code}"
         print(err_msg)
@@ -131,7 +157,7 @@ def scan_once() -> None:
         return
 
     batch = ",".join(solana_mints[:30])
-    pair_resp = requests.get(f"https://api.dexscreener.com/tokens/v1/solana/{batch}", timeout=10)
+    pair_resp = HTTP.get(f"https://api.dexscreener.com/tokens/v1/solana/{batch}", timeout=15)
     if pair_resp.status_code != 200:
         err_msg = f"[DexScreener Tokens Error] HTTP {pair_resp.status_code}"
         print(err_msg)
